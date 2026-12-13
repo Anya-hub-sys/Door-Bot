@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Anya’s door assistant</title>
+<style>
+:root{--bg:#14332e;--ink:#f3efe2;--brass:#d8b45a}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.5 system-ui,sans-serif;text-align:center;padding:20px}
+#eye{width:62vw;max-width:260px;aspect-ratio:1;border-radius:50%;border:14px solid var(--brass);background:#0a1d1a;color:var(--ink);font:600 24px system-ui;margin:24px auto;display:block}
+#eye.on{box-shadow:0 0 0 10px #d8b45a55}
+input,textarea{width:100%;box-sizing:border-box;margin:4px 0;padding:10px;font:inherit}
+button{font:inherit;padding:10px 18px}
+video{display:none}
+</style></head><body>
+<p>Camera and mic in use. Chats are recorded.</p>
+<button id="eye">Tap to start</button>
+<p id="said" aria-live="polite"></p>
+<details><summary>Setup</summary>
+<input id="key" type="password" placeholder="Gemini API key">
+<input id="token" type="password" placeholder="Telegram bot token">
+<input id="chat" placeholder="Telegram chat ID">
+<textarea id="about" rows="5" placeholder="About Anya"></textarea>
+<button id="save">Save</button></details>
+<video id="cam" playsinline muted></video>
+<script>
+const $=id=>document.getElementById(id), F=['key','token','chat','about'];
+F.forEach(f=>{try{$(f).value=localStorage.getItem(f)||''}catch(e){}});
+$('save').onclick=()=>{F.forEach(f=>localStorage.setItem(f,$(f).value.trim()));$('said').textContent='Saved.'};
+const L={en:['en-GB','English','How can I help you?','Sorry, please say that again.','Thank you, goodbye.'],
+hi:['hi-IN','Hindi','मैं आपकी क्या मदद करूँ?','माफ़ कीजिए, दोबारा बोलिए।','धन्यवाद, नमस्ते।'],
+mr:['mr-IN','Marathi','मी तुम्हाला कशी मदत करू?','माफ करा, पुन्हा बोला.','धन्यवाद, नमस्कार.']};
+const INTRO="Hi, I’m Anya’s assistant. This chat is recorded. English, Hindi or Marathi?";
+let lang=null,history=[],visit=[],asking=false,paused=false,hold=false,busy=false,running=false,rec=null,last=Date.now(),offset=-1;
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const note=(w,t)=>visit.push(new Date().toLocaleTimeString()+' '+w+': '+t);
+async function tg(method,data){
+  const body=new FormData();for(const k in data)body.append(k,data[k]);
+  for(let i=0;i<3;i++){try{return await (await fetch(`https://api.telegram.org/bot${$('token').value}/${method}`,{method:'POST',body})).json()}catch(e){await wait(2000)}}
+}
+const tell=text=>tg('sendMessage',{chat_id:$('chat').value,text:text.slice(-3900)});
+function speak(text,code=lang||'en'){
+  $('said').textContent=text;if(visit.length)note('Bot',text);
+  return new Promise(done=>{
+    const u=new SpeechSynthesisUtterance(text),want=L[code][0];
+    const vs=speechSynthesis.getVoices().filter(v=>v.lang.replace('_','-')===want);
+    u.lang=want;u.voice=vs.find(v=>/female/i.test(v.name))||vs[0]||null;
+    const end=()=>{clearTimeout(t);last=Date.now();done()},t=setTimeout(end,3000+text.length*110);
+    u.onend=u.onerror=end;speechSynthesis.speak(u);
+  });
+}
+// Listens until 1.8 s of silence, so long messages are not cut.
+function listen(){
+  return new Promise(done=>{
+    rec=new (window.SpeechRecognition||window.webkitSpeechRecognition)();
+    rec.lang=L[lang||'en'][0];rec.continuous=true;rec.interimResults=true;
+    let text='',quiet;const max=setTimeout(()=>rec.stop(),40000),idle=setTimeout(()=>{if(!text)rec.stop()},8000);
+    rec.onresult=e=>{text=[...e.results].map(r=>r[0].transcript.trim()).reduce((a,t)=>t.startsWith(a)?t:a+' '+t,'').trim();clearTimeout(quiet);quiet=setTimeout(()=>rec.stop(),1800)};
+    rec.onend=()=>{clearTimeout(max);clearTimeout(idle);clearTimeout(quiet);done(text)};
+    rec.start();
+  });
+}
+async function ask(text){
+  const system=`You are Anya's friendly door receptionist. Reply in ${L[lang][1]} in one short sentence. Use only these details: ${$('about').value}
+Never repeat yourself. If you cannot answer (including when Anya will be back) or the visitor gives a message, do not ask to confirm, say you will tell Anya and end with [SEND: visitor name - message, in English].
+To take a photo, ask permission and end with [ASK_PHOTO]. If the visitor needs nothing else, say goodbye and end with [END].`;
+  history.push({role:'user',parts:[{text}]});
+  for(let i=0;i<2;i++){
+    try{
+      const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':$('key').value},body:JSON.stringify({system_instruction:{parts:[{text:system}]},contents:history}),signal:AbortSignal.timeout(30000)});
+      const reply=(await r.json()).candidates[0].content.parts.map(p=>p.text||'').join('');
+      history.push({role:'model',parts:[{text:reply}]});return reply;
+    }catch(e){await wait(1000)}
+  }
+  history.pop();return null;
+}
+async function photo(caption){
+  const v=$('cam');let s;
+  try{
+    s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+    v.srcObject=s;await v.play();await wait(1200);
+    const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);
+    const blob=await new Promise(r=>c.toBlob(r,'image/jpeg'));
+    await tg('sendPhoto',{chat_id:$('chat').value,photo:blob,caption});note('Bot','[photo sent]');
+  }catch(e){await tell('Could not use the camera.')}
+  s&&s.getTracks().forEach(t=>t.stop());
+}
+function endVisit(){
+  if(visit.length){
+    const record='Visit on '+new Date().toLocaleDateString()+'\n'+visit.join('\n');
+    try{localStorage.setItem('visits',((localStorage.getItem('visits')||'')+record+'\n\n').slice(-20000))}catch(e){}
+    tell(record);
+  }
+  lang=null;history=[];visit=[];asking=false;hold=false;
+}
+async function owner(){
+  const r=await tg('getUpdates',{offset,timeout:0});
+  for(const u of (r&&r.result)||[]){
+    offset=u.update_id+1;
+    const m=u.message;if(!m||!m.text||String(m.chat.id)!==$('chat').value)continue;
+    const [cmd,...rest]=m.text.split(' '),arg=rest.join(' ');
+    if(cmd==='/pause'){paused=true;await tell('Paused. I only record.')}
+    else if(cmd==='/hold'){hold=true;paused=false;await tell('On hold, no restart.')}
+    else if(cmd==='/resume'){paused=hold=false;last=Date.now();await tell('Back to normal.')}
+    else if(cmd==='/reset'){endVisit();paused=false;await tell('Restarted.')}
+    else if(cmd==='/photo')await photo('Photo requested by you');
+    else if(cmd==='/visits')await tell(localStorage.getItem('visits')||'No visits yet.');
+    else if(cmd==='/status')await tell(paused?'Paused':hold?'On hold':'Active');
+    else if(cmd==='/say')await speak(arg);
+    else if(!cmd.startsWith('/'))await speak('Anya says: '+m.text);
+  }
+}
+const pick=t=>/english|अंग्रेज|इंग्लिश|इंग्रजी/i.test(t)?'en':/hindi|हिंदी|हिन्दी/i.test(t)?'hi':/marathi|मराठी/i.test(t)?'mr':null;
+async function turn(){
+  await owner();
+  if(lang&&!paused&&!hold&&Date.now()-last>120000)endVisit();
+  const heard=await listen();if(!heard)return;
+  last=Date.now();
+  if(!lang){
+    const chosen=pick(heard);
+    if(!chosen&&!busy){busy=true;await speak(INTRO,'en');return}
+    busy=false;lang=chosen||'en';note('Visitor',heard);await speak(L[lang][2]);return;
+  }
+  note('Visitor',heard);
+  if(paused)return;
+  const next=pick(heard);
+  if(next&&next!==lang&&heard.split(' ').length<=4){lang=next;await speak(L[lang][2]);return}
+  if(asking){
+    asking=false;
+    if(/(^|\s)(no|nope|nahi|nako|not|don't|नहीं|ना|नको|नाही)(\s|$|[,.!?।])/i.test(heard)){await speak(L[lang][2]);return}
+    if(/(^|\s)(yes|yeah|ok|okay|sure|haan|ha|ho|हाँ|हां|हो|होय|ठीक)(\s|$|[,.!?।])/i.test(heard)){await photo('Visitor photo');await speak(L[lang][4]);return}
+  }
+  const reply=await ask(heard);
+  if(reply===null){await speak(L[lang][3]);return}
+  const msg=reply.match(/\[SEND:([\s\S]*?)\]/);if(msg)tell('New message: '+msg[1].trim());
+  asking=reply.includes('[ASK_PHOTO]');
+  await speak(reply.replace(/\[[^\]]*\]/g,'').trim());
+  if(reply.includes('[END]')&&!hold)endVisit();
+}
+$('eye').onclick=async()=>{
+  if(running){running=false;rec&&rec.abort();endVisit();$('eye').textContent='Tap to start';$('eye').className='';return}
+  if(!$('key').value){$('said').textContent='Open Setup and add your keys first.';return}
+  if(!(window.SpeechRecognition||window.webkitSpeechRecognition)){$('said').textContent='Open this page in Chrome.';return}
+  running=true;$('eye').textContent='Listening';$('eye').className='on';
+  try{await navigator.wakeLock.request('screen')}catch(e){}
+  busy=true;
+  const old=await tg('getUpdates',{offset:-1});if(old&&old.result&&old.result.length)offset=old.result[0].update_id+1;
+  await speak(INTRO,'en');
+  while(running){try{await turn()}catch(e){console.log(e);await wait(1000)}}
+};
+document.addEventListener('visibilitychange',()=>{if(running&&!document.hidden)navigator.wakeLock?.request('screen').catch(()=>{})});
+</script></body></html>
