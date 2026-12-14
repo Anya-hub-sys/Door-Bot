@@ -116,42 +116,20 @@ function speak(text,code=lang||'en'){
     u.onend=u.onerror=end;speechSynthesis.speak(u);
   });
 }
-let audio,analyser,stream,meter,peak=0,misses=0,noMeter=false;
-const level=v=>{$('stage').style.setProperty('--v',v);$('mic').textContent=v>.15?'Mic: hearing you':'Mic: silent'};
-async function startMeter(){
-  if(noMeter||!audio)return;
-  try{
-    stream=await navigator.mediaDevices.getUserMedia({audio:true});
-    analyser=audio.createAnalyser();analyser.fftSize=512;audio.createMediaStreamSource(stream).connect(analyser);
-    const data=new Uint8Array(analyser.fftSize);
-    meter=setInterval(()=>{
-      analyser.getByteTimeDomainData(data);
-      let sum=0;for(const n of data)sum+=((n-128)/128)**2;
-      const v=Math.min(1,Math.sqrt(sum/data.length)*8);peak=Math.max(peak,v);level(v);
-    },100);
-  }catch(e){noMeter=true}
-}
-function stopMeter(){
-  clearInterval(meter);meter=0;stream&&stream.getTracks().forEach(t=>t.stop());stream=null;
-  $('stage').style.setProperty('--v',0);$('mic').textContent='';
-}
+const level=(v,label)=>{$('stage').style.setProperty('--v',v);$('mic').textContent=label};
 // Ends after 1.8 s of silence.
-async function listen(){
-  peak=0;await startMeter();
+function listen(){
   return new Promise(done=>{
     let text='',quiet,max,idle;
     try{
       rec=new SR();rec.lang=L[lang||'en'][0];rec.continuous=true;rec.interimResults=true;
-      rec.onsoundstart=()=>{if(noMeter)level(.4)};rec.onsoundend=()=>{if(noMeter)level(0)};
-      rec.onresult=e=>{if(noMeter){level(.9);setTimeout(()=>level(.3),200)}text=[...e.results].map(r=>r[0].transcript.trim()).reduce((a,t)=>t.startsWith(a)?t:a+' '+t,'').trim();clearTimeout(quiet);quiet=setTimeout(()=>rec.stop(),1800)};
-      rec.onerror=e=>{if(e.error==='audio-capture'&&!noMeter){noMeter=true;return}if(e.error!=='no-speech'&&e.error!=='aborted')fatal='Listening error: '+e.error};
-      rec.onend=()=>{clearTimeout(max);clearTimeout(idle);clearTimeout(quiet);$('stage').className='';
-        // the meter and listening clash on some phones: drop the meter there
-        if(!noMeter&&meter){if(text&&peak>.15)misses=0;else if(text||peak>.4)misses++;if(misses>=3)noMeter=true}
-        stopMeter();done(text)};
+      rec.onsoundstart=()=>level(.4,'Mic: sound');rec.onspeechstart=()=>level(.8,'Mic: hearing you');rec.onspeechend=rec.onsoundend=()=>level(0,'');
+      rec.onresult=e=>{level(1,'Mic: hearing you');setTimeout(()=>level(.4,'Mic: hearing you'),200);text=[...e.results].map(r=>r[0].transcript.trim()).reduce((a,t)=>t.startsWith(a)?t:a+' '+t,'').trim();clearTimeout(quiet);quiet=setTimeout(()=>rec.stop(),1800)};
+      rec.onerror=e=>{if(e.error!=='no-speech'&&e.error!=='aborted')fatal='Listening error: '+e.error};
+      rec.onend=()=>{clearTimeout(max);clearTimeout(idle);clearTimeout(quiet);$('stage').className='';level(0,'');done(text)};
       rec.start();$('stage').className='hear';
       max=setTimeout(()=>rec.stop(),40000);idle=setTimeout(()=>{if(!text)rec.stop()},8000);
-    }catch(e){fatal='Listening error: '+e.message;stopMeter();done('')}
+    }catch(e){fatal='Listening error: '+e.message;done('')}
   });
 }
 async function ask(text){
@@ -266,7 +244,6 @@ $('start').onclick=async()=>{
   if(!get('key')){$('setup').style.display='block';return}
   if(!SR){status('This browser cannot listen. Update Chrome.');return}
   $('start').style.display='none';
-  try{audio=new (window.AudioContext||window.webkitAudioContext)();audio.resume()}catch(e){noMeter=true}
   try{await navigator.wakeLock.request('screen')}catch(e){}
   await camera();setInterval(watch,700);
   const old=await tg('getUpdates',{offset:-1});
