@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sophie</title>
+<style>
+:root{--bg:#0f1b33;--card:#1a2a4a;--ink:#f5f1e8;--amber:#ffb44a}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;align-items:center;background:var(--bg);color:var(--ink);font:18px/1.4 system-ui,sans-serif;padding:12px;text-align:center}
+#stage{position:relative;width:200px;height:200px;margin:16px;flex:none}
+#stage svg{position:relative;width:100%;height:100%}
+.wave{position:absolute;inset:0;border-radius:50%;border:3px solid var(--amber);opacity:0}
+.hear .wave{animation:wave 1.8s ease-out infinite}
+.wave:nth-child(2){animation-delay:.6s!important}.wave:nth-child(3){animation-delay:1.2s!important}
+@keyframes wave{from{transform:scale(.9);opacity:.9}to{transform:scale(1.5);opacity:0}}
+.eye{transform-box:fill-box;transform-origin:center;animation:blink 4s infinite}
+@keyframes blink{0%,94%,100%{transform:scaleY(1)}97%{transform:scaleY(.1)}}
+#mouth{transform-box:fill-box;transform-origin:center}
+.talk #mouth{animation:talk .35s infinite alternate}
+@keyframes talk{to{transform:scaleY(3)}}
+#status{color:var(--amber);font-weight:600;font-size:22px;margin:8px}
+#log{flex:1;width:100%;overflow-y:auto;text-align:left}
+#log p{background:var(--card);border-radius:14px;padding:8px 12px;margin:6px 40px 6px 0}
+#log p.v{background:var(--amber);color:var(--bg);margin:6px 0 6px 40px}
+body.sleep #stage,body.sleep #log{opacity:.25}
+button,input,textarea,select{font:inherit;padding:10px;border-radius:10px;border:0;margin:4px 0}
+button{background:var(--amber);color:var(--bg);font-weight:600}
+#setup{position:fixed;inset:0;background:var(--bg);overflow:auto;padding:16px;display:none;z-index:3}
+#setup input,#setup textarea,#setup select{width:100%}
+#corner{position:fixed;top:0;left:0;width:70px;height:70px;z-index:2;user-select:none}
+video{position:fixed;width:1px;height:1px;opacity:0}
+</style></head><body>
+<div id="corner"></div>
+<div id="stage"><i class="wave"></i><i class="wave"></i><i class="wave"></i>
+<svg viewBox="0 0 100 100" aria-label="Sophie"><circle cx="50" cy="50" r="46" fill="#1a2a4a" stroke="#ffb44a" stroke-width="3"/>
+<ellipse class="eye" cx="34" cy="42" rx="6" ry="8" fill="#f5f1e8"/><ellipse class="eye" cx="66" cy="42" rx="6" ry="8" fill="#f5f1e8"/>
+<ellipse id="mouth" cx="50" cy="68" rx="14" ry="3" fill="#ffb44a"/></svg></div>
+<div id="status" aria-live="polite">Sophie</div>
+<button id="start">Start</button>
+<div id="log"></div>
+<div id="setup">
+<h2>Setup</h2>
+<input id="key" type="password" placeholder="Gemini API key">
+<input id="token" type="password" placeholder="Telegram bot token">
+<input id="chat" placeholder="Telegram chat ID">
+<textarea id="about" rows="6" placeholder="About Anya"></textarea>
+<label>English voice<select id="voice"></select></label>
+<label>Camera<select id="side"><option value="user">Front</option><option value="environment">Back</option></select></label>
+<input id="pin" inputmode="numeric" placeholder="Setup PIN (default 1234)">
+<button id="test">Test voice</button> <button id="save">Save and close</button>
+</div>
+<video id="cam" playsinline muted autoplay></video>
+<script>
+const $=id=>document.getElementById(id),F=['key','token','chat','about','voice','side','pin'];
+const get=k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}};
+const put=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+F.forEach(f=>{if(get(f))$(f).value=get(f)});
+
+function voices(){
+  const list=speechSynthesis.getVoices().filter(v=>v.lang.startsWith('en'));
+  $('voice').innerHTML='<option value="">Automatic</option>';
+  list.forEach(v=>$('voice').add(new Option(v.name+' ('+v.lang+')',v.name)));
+  $('voice').value=get('voice');
+}
+speechSynthesis.onvoiceschanged=voices;voices();
+$('save').onclick=()=>{F.forEach(f=>put(f,$(f).value.trim()));$('setup').style.display='none'};
+$('test').onclick=()=>{put('voice',$('voice').value);speak("Hi, I'm Sophie, Anya's assistant.",'en',true)};
+let press;
+$('corner').onpointerdown=()=>press=setTimeout(()=>{if(prompt('PIN')===(get('pin')||'1234'))$('setup').style.display='block'},3000);
+$('corner').onpointerup=$('corner').onpointerleave=()=>clearTimeout(press);
+$('corner').oncontextmenu=e=>e.preventDefault();
+if(!get('key'))$('setup').style.display='block';
+
+const L={en:['en-GB','English','How can I help you?','Sorry, please say that again.','Thank you, goodbye.'],
+hi:['hi-IN','Hindi','मैं आपकी क्या मदद करूँ?','माफ़ कीजिए, दोबारा बोलिए।','धन्यवाद, नमस्ते।'],
+mr:['mr-IN','Marathi','मी तुम्हाला कशी मदत करू?','माफ करा, पुन्हा बोला.','धन्यवाद, नमस्कार.']};
+const INTRO="Hi, I'm Sophie, Anya's assistant. This chat is recorded. English, Hindi or Marathi?";
+const YES=/(^|\s)(yes|yeah|yep|ok|okay|sure|haan|ha|ho|हाँ|हां|हो|होय|ठीक)(\s|$|[,.!?।])/i;
+const NO=/(^|\s)(no|nope|nahi|nako|not|don't|नहीं|ना|नको|नाही)(\s|$|[,.!?।])/i;
+let awake=false,lang=null,history=[],visit=[],sent=new Set(),asking=false,paused=false,hold=false,last=0,sleptAt=0,offset=-1,moved=false,frame=null,rec=null,fatal='';
+
+const status=t=>{if($('status').textContent!==t)$('status').textContent=t};
+function show(who,text){
+  if(!awake)return;
+  visit.push(new Date().toLocaleTimeString()+' '+who+': '+text);
+  const p=document.createElement('p');p.textContent=text;if(who==='Visitor')p.className='v';
+  $('log').append(p);$('log').scrollTop=$('log').scrollHeight;
+}
+async function tg(method,data){
+  const body=new FormData();for(const k in data)body.append(k,data[k]);
+  for(let i=0;i<3;i++){
+    try{const j=await (await fetch(`https://api.telegram.org/bot${get('token')}/${method}`,{method:'POST',body})).json();
+      if(!j.ok)status('Telegram error: '+j.description);return j;
+    }catch(e){await wait(2000)}
+  }
+}
+const tell=text=>tg('sendMessage',{chat_id:get('chat'),text:text.slice(-3900)});
+
+function speak(text,code=lang||'en'){
+  show('Sophie',text);status('Speaking');$('stage').className='talk';
+  return new Promise(done=>{
+    speechSynthesis.cancel();
+    const u=new SpeechSynthesisUtterance(text),want=L[code][0];
+    const all=speechSynthesis.getVoices(),vs=all.filter(v=>v.lang.replace('_','-')===want);
+    u.voice=(code==='en'&&all.find(v=>v.name===get('voice')))||vs.find(v=>/female/i.test(v.name))||vs[0]||null;
+    u.lang=u.voice?u.voice.lang:want;
+    let t;const end=()=>{clearTimeout(t);$('stage').className='';last=Date.now();done()};
+    t=setTimeout(end,4000+text.length*110);
+    u.onend=u.onerror=end;speechSynthesis.speak(u);
+  });
+}
+// Ends after 1.8 s of silence.
+function listen(){
+  return new Promise(done=>{
+    let text='',quiet,max,idle;
+    try{
+      rec=new SR();rec.lang=L[lang||'en'][0];rec.continuous=true;rec.interimResults=true;
+      rec.onresult=e=>{text=[...e.results].map(r=>r[0].transcript.trim()).reduce((a,t)=>t.startsWith(a)?t:a+' '+t,'').trim();clearTimeout(quiet);quiet=setTimeout(()=>rec.stop(),1800)};
+      rec.onerror=e=>{if(e.error!=='no-speech'&&e.error!=='aborted')fatal='Listening error: '+e.error};
+      rec.onend=()=>{clearTimeout(max);clearTimeout(idle);clearTimeout(quiet);$('stage').className='';done(text)};
+      rec.start();$('stage').className='hear';
+      max=setTimeout(()=>rec.stop(),40000);idle=setTimeout(()=>{if(!text)rec.stop()},8000);
+    }catch(e){fatal='Listening error: '+e.message;done('')}
+  });
+}
+async function ask(text){
+  const system=`You are Sophie, the friendly door receptionist at Anya's home. Anya is also called Ayan Das. Speech recognition often mishears the name: treat Ayan, Aayan, Aya, Sania, Hernia and similar as Anya.
+Reply in ${L[lang][1]} in ONE short natural sentence, no emojis or markdown. Never repeat yourself or make the same offer twice.
+Details about Anya: ${get('about')}
+Never share her phone number or anything private.
+If asked whether this is Anya's home, say yes. If asked where she is or whether she is home, say she can't come to the door right now and ask if there is a message.
+If you cannot answer, or the visitor has a message, first ask for their name, who they are and where they are from, in one question (ask only once). Then say you will tell Anya and end with [SEND: name | who | from | message or question, in English]. If they will not say, send it anyway with "unknown". Never ask them to confirm.
+To take a photo, ask permission and end with [ASK_PHOTO].
+If the visitor needs nothing else, say a short goodbye and end with [END].`;
+  history.push({role:'user',parts:[{text}]});
+  let problem='';
+  for(let i=0;i<2;i++){
+    const stop=new AbortController(),t=setTimeout(()=>stop.abort(),30000);
+    try{
+      const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':get('key')},body:JSON.stringify({system_instruction:{parts:[{text:system}]},contents:history}),signal:stop.signal});
+      const j=await r.json();if(!r.ok)throw new Error(j.error.message);
+      const reply=j.candidates[0].content.parts.map(p=>p.text||'').join('');
+      history.push({role:'model',parts:[{text:reply}]});return reply;
+    }catch(e){problem=e.message;await wait(1000)}finally{clearTimeout(t)}
+  }
+  history.pop();status('Gemini error: '+problem);return null;
+}
+async function camera(){
+  try{
+    $('cam').srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:get('side')||'user'}});
+    await $('cam').play();
+  }catch(e){fatal='Camera error: '+e.message}
+}
+function watch(){
+  const v=$('cam');if(!v.videoWidth)return;
+  const c=document.createElement('canvas');c.width=32;c.height=24;
+  const x=c.getContext('2d');x.drawImage(v,0,0,32,24);
+  const now=x.getImageData(0,0,32,24).data;
+  if(frame){let d=0;for(let i=1;i<now.length;i+=4)d+=Math.abs(now[i]-frame[i]);if(d/768>18)moved=true}
+  frame=now;
+}
+async function photo(caption){
+  const v=$('cam');if(!v.videoWidth){await tell('Could not use the camera.');return}
+  const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
+  c.getContext('2d').drawImage(v,0,0);
+  const blob=await new Promise(r=>c.toBlob(r,'image/jpeg'));
+  await tg('sendPhoto',{chat_id:get('chat'),photo:blob,caption});
+}
+async function wake(){
+  awake=true;lang=null;history=[];visit=[];sent=new Set();asking=false;moved=false;
+  $('log').innerHTML='';document.body.className='';
+  await speak(INTRO,'en');
+}
+function sleep(){
+  if(visit.length){
+    const record='Visit on '+new Date().toLocaleDateString()+'\n'+visit.join('\n');
+    put('visits',(get('visits')+record+'\n\n').slice(-20000));tell(record);
+  }
+  awake=false;hold=false;asking=false;lang=null;visit=[];moved=false;sleptAt=Date.now();
+  document.body.className='sleep';
+}
+async function owner(){
+  const r=await tg('getUpdates',{offset,timeout:0});
+  for(const u of (r&&r.result)||[]){
+    offset=u.update_id+1;
+    const m=u.message;if(!m||!m.text||String(m.chat.id)!==get('chat'))continue;
+    const [cmd,...rest]=m.text.split(' ');
+    if(cmd==='/pause'){paused=true;await tell('Paused. I only record.')}
+    else if(cmd==='/hold'){hold=true;paused=false;await tell('On hold, no restart.')}
+    else if(cmd==='/resume'){paused=hold=false;last=Date.now();await tell('Back to normal.')}
+    else if(cmd==='/reset'){sleep();paused=false;await tell('Restarted.')}
+    else if(cmd==='/photo')await photo('Photo requested by you');
+    else if(cmd==='/visits')await tell(get('visits')||'No visits yet.');
+    else if(cmd==='/status')await tell(paused?'Paused':hold?'On hold':awake?'Talking':'Waiting');
+    else if(cmd==='/say')await speak(rest.join(' '));
+    else if(cmd[0]!=='/')await speak('Anya says: '+m.text);
+    else await tell('/pause /hold /resume /reset /photo /visits /status /say');
+  }
+}
+const pick=t=>/english|अंग्रेज|इंग्लिश|इंग्रजी/i.test(t)?'en':/hindi|हिंदी|हिन्दी/i.test(t)?'hi':/marathi|मराठी/i.test(t)?'mr':null;
+const called=t=>/hello|sophie|sophy|sofi|हेलो|हैलो|सोफी/i.test(t);
+
+async function turn(){
+  await owner();
+  if(awake&&!paused&&!hold&&Date.now()-last>120000)sleep();
+  if(!awake&&moved&&Date.now()-sleptAt>20000){await wake();return}
+  if(fatal){status(fatal);fatal='';await wait(4000)}
+  else status(awake?'Listening':'Say "Hello Sophie"');
+  const heard=await listen();if(!heard)return;
+  if(!awake){if(called(heard))await wake();return}
+  last=Date.now();show('Visitor',heard);
+  if(paused)return;
+  if(/^(stop|bye|goodbye|बाय|अलविदा)[.!]?$/i.test(heard)){await speak(L[lang||'en'][4]);sleep();return}
+  const next=pick(heard),short=heard.split(' ').length<=4;
+  if(next&&short&&next!==lang){lang=next;await speak(L[lang][2]);return}
+  if(!lang){
+    lang='en';
+    if(called(heard)&&short){await speak(L.en[2]);return}
+  }
+  if(asking){
+    asking=false;
+    if(NO.test(heard)){await speak(L[lang][2]);return}
+    if(YES.test(heard)){await photo('Visitor photo');await speak(L[lang][4]);return}
+  }
+  status('Thinking');
+  const reply=await ask(heard);
+  if(reply===null){const error=$('status').textContent;await speak(L[lang][3]);status(error);await wait(4000);return}
+  const m=reply.match(/\[SEND:([\s\S]*?)\]/);
+  if(m&&!sent.has(m[1])){sent.add(m[1]);tell('New message (name | who | from | message):\n'+m[1].trim())}
+  asking=reply.includes('[ASK_PHOTO]');
+  await speak(reply.replace(/\[[^\]]*\]/g,'').trim());
+  if(reply.includes('[END]')&&!hold)sleep();
+}
+$('start').onclick=async()=>{
+  if(!get('key')){$('setup').style.display='block';return}
+  if(!SR){status('This browser cannot listen. Update Chrome.');return}
+  $('start').style.display='none';
+  try{await navigator.wakeLock.request('screen')}catch(e){}
+  await camera();setInterval(watch,700);
+  const old=await tg('getUpdates',{offset:-1});
+  if(old&&old.result&&old.result.length)offset=old.result[0].update_id+1;
+  await wake();
+  while(true){try{await turn()}catch(e){status('Error: '+e.message);await wait(3000)}}
+};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&navigator.wakeLock)navigator.wakeLock.request('screen').catch(()=>{})});
+</script></body></html>
