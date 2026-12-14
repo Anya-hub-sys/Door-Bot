@@ -8,15 +8,17 @@
 body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;align-items:center;background:var(--bg);color:var(--ink);font:18px/1.4 system-ui,sans-serif;padding:12px;text-align:center}
 #stage{position:relative;width:200px;height:200px;margin:16px;flex:none}
 #stage svg{position:relative;width:100%;height:100%}
-.wave{position:absolute;inset:0;border-radius:50%;border:3px solid var(--amber);opacity:0}
-.hear .wave{animation:wave 1.8s ease-out infinite}
-.wave:nth-child(2){animation-delay:.6s!important}.wave:nth-child(3){animation-delay:1.2s!important}
-@keyframes wave{from{transform:scale(.9);opacity:.9}to{transform:scale(1.5);opacity:0}}
+.wave{position:absolute;inset:0;border-radius:50%;border:3px solid var(--amber);opacity:0;transition:transform .12s,opacity .12s}
+.hear .wave{opacity:calc(.25 + var(--v,0));transform:scale(calc(1 + var(--v,0)*.18))}
+.hear .wave:nth-child(2){opacity:var(--v,0);transform:scale(calc(1 + var(--v,0)*.34))}
+.hear .wave:nth-child(3){opacity:calc(var(--v,0)*.7);transform:scale(calc(1 + var(--v,0)*.5))}
 .eye{transform-box:fill-box;transform-origin:center;animation:blink 4s infinite}
 @keyframes blink{0%,94%,100%{transform:scaleY(1)}97%{transform:scaleY(.1)}}
-#mouth{transform-box:fill-box;transform-origin:center}
-.talk #mouth{animation:talk .35s infinite alternate}
-@keyframes talk{to{transform:scaleY(3)}}
+#open{display:none;transform-box:fill-box;transform-origin:center}
+.talk #smile{display:none}
+.talk #open{display:block;animation:talk .25s infinite alternate}
+@keyframes talk{from{transform:scaleY(.35)}to{transform:scaleY(1)}}
+#mic{font-size:15px;opacity:.8;min-height:20px}
 #status{color:var(--amber);font-weight:600;font-size:22px;margin:8px}
 #log{flex:1;width:100%;overflow-y:auto;text-align:left}
 #log p{background:var(--card);border-radius:14px;padding:8px 12px;margin:6px 40px 6px 0}
@@ -32,8 +34,12 @@ video{position:fixed;width:1px;height:1px;opacity:0}
 <div id="corner"></div>
 <div id="stage"><i class="wave"></i><i class="wave"></i><i class="wave"></i>
 <svg viewBox="0 0 100 100" aria-label="Sophie"><circle cx="50" cy="50" r="46" fill="#1a2a4a" stroke="#ffb44a" stroke-width="3"/>
-<ellipse class="eye" cx="34" cy="42" rx="6" ry="8" fill="#f5f1e8"/><ellipse class="eye" cx="66" cy="42" rx="6" ry="8" fill="#f5f1e8"/>
-<ellipse id="mouth" cx="50" cy="68" rx="14" ry="3" fill="#ffb44a"/></svg></div>
+<g class="eye"><ellipse cx="35" cy="42" rx="6.5" ry="8" fill="#f5f1e8"/><circle cx="37" cy="39" r="2.2" fill="#1a2a4a"/></g>
+<g class="eye"><ellipse cx="65" cy="42" rx="6.5" ry="8" fill="#f5f1e8"/><circle cx="67" cy="39" r="2.2" fill="#1a2a4a"/></g>
+<circle cx="24" cy="58" r="6" fill="#ff8a80" opacity=".45"/><circle cx="76" cy="58" r="6" fill="#ff8a80" opacity=".45"/>
+<path id="smile" d="M32 62 Q50 80 68 62" fill="none" stroke="#ffb44a" stroke-width="4.5" stroke-linecap="round"/>
+<ellipse id="open" cx="50" cy="68" rx="12" ry="9" fill="#ffb44a"/></svg></div>
+<div id="mic"></div>
 <div id="status" aria-live="polite">Sophie</div>
 <button id="start">Start</button>
 <div id="log"></div>
@@ -110,18 +116,42 @@ function speak(text,code=lang||'en'){
     u.onend=u.onerror=end;speechSynthesis.speak(u);
   });
 }
+let audio,analyser,stream,meter,peak=0,misses=0,noMeter=false;
+const level=v=>{$('stage').style.setProperty('--v',v);$('mic').textContent=v>.15?'Mic: hearing you':'Mic: silent'};
+async function startMeter(){
+  if(noMeter||!audio)return;
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    analyser=audio.createAnalyser();analyser.fftSize=512;audio.createMediaStreamSource(stream).connect(analyser);
+    const data=new Uint8Array(analyser.fftSize);
+    meter=setInterval(()=>{
+      analyser.getByteTimeDomainData(data);
+      let sum=0;for(const n of data)sum+=((n-128)/128)**2;
+      const v=Math.min(1,Math.sqrt(sum/data.length)*8);peak=Math.max(peak,v);level(v);
+    },100);
+  }catch(e){noMeter=true}
+}
+function stopMeter(){
+  clearInterval(meter);meter=0;stream&&stream.getTracks().forEach(t=>t.stop());stream=null;
+  $('stage').style.setProperty('--v',0);$('mic').textContent='';
+}
 // Ends after 1.8 s of silence.
-function listen(){
+async function listen(){
+  peak=0;await startMeter();
   return new Promise(done=>{
     let text='',quiet,max,idle;
     try{
       rec=new SR();rec.lang=L[lang||'en'][0];rec.continuous=true;rec.interimResults=true;
-      rec.onresult=e=>{text=[...e.results].map(r=>r[0].transcript.trim()).reduce((a,t)=>t.startsWith(a)?t:a+' '+t,'').trim();clearTimeout(quiet);quiet=setTimeout(()=>rec.stop(),1800)};
-      rec.onerror=e=>{if(e.error!=='no-speech'&&e.error!=='aborted')fatal='Listening error: '+e.error};
-      rec.onend=()=>{clearTimeout(max);clearTimeout(idle);clearTimeout(quiet);$('stage').className='';done(text)};
+      rec.onsoundstart=()=>{if(noMeter)level(.4)};rec.onsoundend=()=>{if(noMeter)level(0)};
+      rec.onresult=e=>{if(noMeter){level(.9);setTimeout(()=>level(.3),200)}text=[...e.results].map(r=>r[0].transcript.trim()).reduce((a,t)=>t.startsWith(a)?t:a+' '+t,'').trim();clearTimeout(quiet);quiet=setTimeout(()=>rec.stop(),1800)};
+      rec.onerror=e=>{if(e.error==='audio-capture'&&!noMeter){noMeter=true;return}if(e.error!=='no-speech'&&e.error!=='aborted')fatal='Listening error: '+e.error};
+      rec.onend=()=>{clearTimeout(max);clearTimeout(idle);clearTimeout(quiet);$('stage').className='';
+        // the meter and listening clash on some phones: drop the meter there
+        if(!noMeter&&meter){if(text&&peak>.15)misses=0;else if(text||peak>.4)misses++;if(misses>=3)noMeter=true}
+        stopMeter();done(text)};
       rec.start();$('stage').className='hear';
       max=setTimeout(()=>rec.stop(),40000);idle=setTimeout(()=>{if(!text)rec.stop()},8000);
-    }catch(e){fatal='Listening error: '+e.message;done('')}
+    }catch(e){fatal='Listening error: '+e.message;stopMeter();done('')}
   });
 }
 async function ask(text){
@@ -236,6 +266,7 @@ $('start').onclick=async()=>{
   if(!get('key')){$('setup').style.display='block';return}
   if(!SR){status('This browser cannot listen. Update Chrome.');return}
   $('start').style.display='none';
+  try{audio=new (window.AudioContext||window.webkitAudioContext)();audio.resume()}catch(e){noMeter=true}
   try{await navigator.wakeLock.request('screen')}catch(e){}
   await camera();setInterval(watch,700);
   const old=await tg('getUpdates',{offset:-1});
