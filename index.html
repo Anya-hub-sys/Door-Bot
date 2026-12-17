@@ -44,6 +44,7 @@ video{position:fixed;width:1px;height:1px;opacity:0}
 <input id="key" type="password" placeholder="Gemini API key">
 <input id="token" type="password" placeholder="Telegram bot token">
 <input id="chat" placeholder="Telegram chat ID">
+<input id="devname" placeholder="Device name (e.g. New phone)">
 <textarea id="about" rows="6" placeholder="About Anya"></textarea>
 <label>English voice<select id="voice"></select></label>
 <label>Camera<select id="side"><option value="user">Front</option><option value="environment">Back</option></select></label>
@@ -54,7 +55,7 @@ video{position:fixed;width:1px;height:1px;opacity:0}
 </div>
 <video id="cam" playsinline muted autoplay></video>
 <script>
-const $=id=>document.getElementById(id),F=['key','token','chat','about','voice','side','pin','voicewake','snap'];
+const $=id=>document.getElementById(id),F=['key','token','chat','about','voice','side','pin','voicewake','snap','devname'];
 const get=k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}};
 const put=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
@@ -222,7 +223,54 @@ async function checks(){
 }
 addEventListener('offline',()=>{offSince=Date.now();log('Internet lost')});
 addEventListener('online',()=>{log('Internet back');if(offSince)tell('Internet was off for about '+Math.ceil((Date.now()-offSince)/60000)+' min. You may have missed visitors.');offSince=0});
+// One active copy only. The newest claim is a pinned Telegram message.
+const MARK='Sophie owner: ',ME=Math.random().toString(36).slice(2,6);
+let claimId=null,since='',beat=0,stopped=false,watcher=null;
+const myName=()=>(get('devname')||(/Android|iPhone/i.test(navigator.userAgent)?'Phone':'Computer'))+' ['+ME+']';
+const claimText=()=>MARK+ME+'\nDevice: '+myName()+'\nStarted: '+since+'\nLast seen: '+new Date().toLocaleString();
+const pinned=async()=>{const r=await tg('getChat',{chat_id:get('chat')});return r&&r.ok?r.result.pinned_message||{}:null};
+async function publish(text){
+  const old=await pinned();
+  const r=await tg('sendMessage',{chat_id:get('chat'),text,disable_notification:true});
+  if(!r||!r.ok)return null;
+  const id=r.result.message_id;
+  const p=await tg('pinChatMessage',{chat_id:get('chat'),message_id:id,disable_notification:true});
+  if(!p||!p.ok)return null;
+  if(old&&old.text&&old.text.startsWith(MARK))await tg('unpinChatMessage',{chat_id:get('chat'),message_id:old.message_id});
+  return id;
+}
+async function claim(){since=new Date().toLocaleString();claimId=await publish(claimText());beat=Date.now();if(!claimId)await tell('Could not register this device: '+myName())}
+async function halt(why){
+  if(awake)sleep();
+  stopped=true;clearInterval(watcher);
+  const v=$('cam');if(v.srcObject)v.srcObject.getTracks().forEach(t=>t.stop());
+  status(why);$('start').textContent='Start again';$('start').style.display='';$('start').onclick=()=>location.reload();
+  await tell(myName()+' stopped. '+why);
+}
+async function stillOwner(){
+  const m=await pinned();
+  if(!m||!m.text||!m.text.startsWith(MARK))return true;
+  const id=m.text.slice(MARK.length).split('\n')[0];
+  if(id!==ME){await halt(id==='none'?'Logged out.':'Another device took over.');return false}
+  if(Date.now()-beat>60000){beat=Date.now();await tg('editMessageText',{chat_id:get('chat'),message_id:m.message_id,text:claimText()})}
+  return true;
+}
+async function video(){
+  const stream=$('cam').srcObject;
+  if(!stream||!window.MediaRecorder){await tell('Could not record video.');return}
+  try{
+    const mp4=MediaRecorder.isTypeSupported('video/mp4'),parts=[];
+    const r=new MediaRecorder(stream,{mimeType:mp4?'video/mp4':'video/webm'});
+    r.ondataavailable=e=>parts.push(e.data);
+    const done=new Promise(ok=>r.onstop=ok);
+    await tell('Recording 8 seconds...');
+    r.start();await wait(8000);r.stop();await done;
+    const file=new File(parts,mp4?'visitor.mp4':'visitor.webm',{type:mp4?'video/mp4':'video/webm'});
+    await tg(mp4?'sendVideo':'sendDocument',{chat_id:get('chat'),[mp4?'video':'document']:file,caption:'Video from '+myName()});
+  }catch(e){await tell('Video error: '+e.message)}
+}
 async function owner(){
+  if(!await stillOwner())return;
   const r=await tg('getUpdates',{offset,timeout:0});
   for(const u of (r&&r.result)||[]){
     offset=u.update_id+1;
@@ -233,13 +281,16 @@ async function owner(){
     else if(cmd==='/resume'){paused=hold=false;last=Date.now();await tell('Back to normal.')}
     else if(cmd==='/reset'){sleep();paused=false;await tell('Restarted.')}
     else if(cmd==='/photo')await photo('Photo requested by you');
+    else if(cmd==='/video')await video();
+    else if(cmd==='/devices'){const p=await pinned();await tell(p&&p.text&&p.text.startsWith(MARK)?p.text:'No device registered.')}
+    else if(cmd==='/logout'){await publish(MARK+'none');await halt('Logged out.');return}
     else if(cmd==='/visits')await tell(get('visits')||'No visits yet.');
     else if(cmd==='/status')await tell(statusText());
     else if(cmd==='/log')await tg('sendDocument',{chat_id:get('chat'),document:new File([get('log')||'Log is empty.'],'sophie-log.txt',{type:'text/plain'})});
     else if(cmd==='/clearlog'){put('log','');await tell('Log cleared.')}
     else if(cmd==='/say')await speak(rest.join(' '));
     else if(cmd[0]!=='/')await speak('Anya says: '+m.text);
-    else await tell('/pause /hold /resume /reset /photo /visits /status /say /log /clearlog');
+    else await tell('/pause /hold /resume /reset /photo /video /devices /logout /visits /status /say /log /clearlog');
   }
 }
 const pick=t=>/english|अंग्रेज|इंग्लिश|इंग्रजी/i.test(t)?'en':/hindi|हिंदी|हिन्दी/i.test(t)?'hi':/marathi|मराठी/i.test(t)?'mr':null;
@@ -247,6 +298,7 @@ const called=t=>/hello|sophie|sophy|sofi|हेलो|हैलो|सोफी/
 
 async function turn(){
   await owner();
+  if(stopped)return;
   await checks();
   if(awake&&!paused&&!hold&&Date.now()-last>120000)sleep();
   if(!awake&&moved&&Date.now()-sleptAt>20000){await wake();return}
@@ -285,11 +337,12 @@ $('start').onclick=async()=>{
   try{await navigator.wakeLock.request('screen')}catch(e){}
   log('App started');
   try{battery=await navigator.getBattery()}catch(e){}
-  await camera();setInterval(watch,700);
+  await camera();watcher=setInterval(watch,700);
   const old=await tg('getUpdates',{offset:-1});
   if(old&&old.result&&old.result.length)offset=old.result[0].update_id+1;
+  await claim();
   await wake();
-  while(true){try{await turn()}catch(e){status('Error: '+e.message);await wait(3000)}}
+  while(!stopped){try{await turn()}catch(e){status('Error: '+e.message);await wait(3000)}}
 };
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&navigator.wakeLock)navigator.wakeLock.request('screen').catch(()=>{})});
 </script></body></html>
